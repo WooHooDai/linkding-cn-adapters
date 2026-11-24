@@ -1,16 +1,19 @@
-"""Restore the nickname zhihu masks as 知乎用户.
+"""补全知乎回答页 HTML 拿不到、接口还能拿到的元数据。
 
-Zhihu replaces the author of every answer written by an account that enabled
-「隐私保护」 with the literal placeholder 知乎用户: ``og:title`` becomes
-"<问题> - 知乎用户 的回答", ``meta[itemprop=name]`` and ``data-zop`` say the
-same, and the answer API returns ``author.name = "知乎用户"`` with an empty
-``url_token`` and ``is_privacy = true``. The head-only selectors therefore have
-nothing better to store.
+钩子处理两种缺数据的场景，都以 ``answers/<id>?include=question,author``
+这一支接口为数据源：
 
-The account id survives that masking, and the member endpoint still resolves it
-to the real nickname, so this ``after`` hook only fires on the placeholder: it
-reads the author id from the answer API's *masked* payload and asks
-``/api/v4/members/<id>`` for the name the page refused to show.
+1. **作者被遮蔽**：开启了「隐私保护」的账号，回答页把作者写成字面量
+   ``知乎用户``——``og:title`` 变成 "<问题> - 知乎用户 的回答"，
+   ``meta[itemprop=name]``、``data-zop`` 和答案接口的 ``author.name`` 全都一样，
+   只靠 head 选择器存不下真名。账号 id 没被遮蔽，``/api/v4/members/<id>``
+   仍能换回真名，于是这里读出 id 再问成员接口。
+
+2. **整页没抓到**：风控页（403）连 ``og:title``/``og:description`` 都不存在，
+   解析器只能产出空白。此时若只补作者，书签会落成"有作者、没标题"的半截
+   状态，看起来像抓取成功、实际整页都丢了。接口里的 ``question.title`` 是
+   完整的，可以按 ``<问题> - <作者> 的回答`` 的既有形态还原标题；还原不出来
+   就整体保持空白，让失败暴露出来，而不是只补半边。
 """
 
 import json
@@ -86,14 +89,17 @@ def _get_json(url, config, referer):
         return None
 
 
-def _author_id(answer_id, config, referer):
-    payload = _get_json(
-        f"https://www.zhihu.com/api/v4/answers/{answer_id}?include=author",
-        config,
-        referer,
+def _answer_payload(answer_id, config, referer):
+    """Read the answer together with the question and author it belongs to."""
+    return (
+        _get_json(
+            f"https://www.zhihu.com/api/v4/answers/{answer_id}"
+            "?include=question,author",
+            config,
+            referer,
+        )
+        or {}
     )
-    author = (payload or {}).get("author") or {}
-    return author.get("id") or None
 
 
 def _member_name(member_id, config, referer):
@@ -104,11 +110,40 @@ def _member_name(member_id, config, referer):
     return name.strip() if isinstance(name, str) else None
 
 
+def _real_name(payload, config, referer):
+    """Resolve the true nickname, falling back to the member endpoint."""
+    author = payload.get("author") or {}
+    name = author.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    if name and name != PLACEHOLDER:
+        return name
+    member_id = author.get("id")
+    if not member_id:
+        return None
+    resolved = _member_name(member_id, config, referer)
+    return resolved if resolved and resolved != PLACEHOLDER else None
+
+
+def _title_from_question(payload, name):
+    """Rebuild the "og:title" shape「<问题> - <作者> 的回答」from the API."""
+    question = payload.get("question") or {}
+    question_title = question.get("title")
+    if not isinstance(question_title, str) or not question_title.strip():
+        return None
+    return f"{question_title.strip()} - {name} 的回答"
+
+
+def _description_from_excerpt(payload):
+    excerpt = payload.get("excerpt")
+    return excerpt.strip() if isinstance(excerpt, str) and excerpt.strip() else None
+
+
 def after(result, url, config):
-    """Replace 知乎用户 with the account's real nickname."""
+    """Fill the fields the page could not deliver, using the answer API."""
     if not isinstance(result, dict):
         return
     author = (result.get("author") or "").strip()
+    title = result.get("title")
     if author and author != PLACEHOLDER:
         return
 
@@ -116,16 +151,39 @@ def after(result, url, config):
     if not answer_id:
         return
 
-    member_id = _author_id(answer_id, config, url)
-    if not member_id:
+    payload = _answer_payload(answer_id, config, url)
+    if not payload:
         return
 
-    name = _member_name(member_id, config, url)
-    if not name or name == PLACEHOLDER:
+    name = _real_name(payload, config, url)
+    if not name:
+        return
+
+    if not title:
+        # 整页没抓到（403 风控页）：标题为空就是失败的信号，只补作者会留下
+        # 「有作者、没标题」的半截结果，掩盖抓取失败。用接口还原完整标题；
+        # 还原不出来就整体保持空白。
+        rebuilt = _title_from_question(payload, name)
+        if not rebuilt:
+            logger.info(
+                "zhihu_author: page failed and no question title for answer %s",
+                answer_id,
+            )
+            return
+        result["title"] = rebuilt
+        if not result.get("description"):
+            description = _description_from_excerpt(payload)
+            if description:
+                result["description"] = description
+        result["author"] = name
+        logger.info(
+            "zhihu_author: page unavailable, rebuilt metadata for answer %s: %s",
+            answer_id,
+            name,
+        )
         return
 
     result["author"] = name
-    title = result.get("title")
     if isinstance(title, str):
         result["title"] = _MASKED_TITLE_RE.sub(f" - {name} 的回答", title)
     logger.info(

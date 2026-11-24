@@ -2,7 +2,7 @@
   "_meta": {
     "id": "woohoodai",
     "name": "official-standard",
-    "version": "0.2.11",
+    "version": "0.2.12",
     "description": "Official, general-purpose site adapters maintained by Linkding-cn."
   },
   "defaults": {},
