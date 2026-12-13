@@ -2,7 +2,7 @@
   "_meta": {
     "id": "woohoodai",
     "name": "official-standard",
-    "version": "0.2.12",
+    "version": "0.2.13",
     "description": "Official, general-purpose site adapters maintained by Linkding-cn."
   },
   "defaults": {},
@@ -240,7 +240,8 @@
         "select_title": ["title"],
         "select_description": [".jsx-1330250023.text"],
         "select_author": [".post-page .info .title"],
-        "rewrite_title": [[" - 即刻App$", ""]],
+        "rewrite_title": [[" - 即刻(App)?$", ""]],
+        "rewrite_description": [["^\\s*聊AI，聊科技的人都在这里\\s*$", ""]],
         "rewrite_image": [["\\?.*$", ""]]
       },
       "snapshot": {
