@@ -2,7 +2,7 @@
   "_meta": {
     "id": "woohoodai",
     "name": "official-standard",
-    "version": "0.2.13",
+    "version": "0.2.14",
     "description": "Official, general-purpose site adapters maintained by Linkding-cn."
   },
   "defaults": {},
@@ -162,6 +162,9 @@
     "www.x.com": { "type": "alias", "target": "x.com" },
     "x.com": {
       "metadata": {
+        // X 已改为纯客户端渲染：常规浏览器 UA 只能拿到 JS 壳页（title 退化成「X」，og:* 全无），
+        // 只有社交爬虫 UA 会返回服务端渲染的 og 卡片元数据。
+        "http": { "User-Agent": "Twitterbot/1.0" },
         // 推文的 og:title 只有「昵称 (@账号) on X」，作标题没有信息量；
         // 改取描述（正文）的首个非空行，即正文首段。
         "select_title": ["meta[property='og:description']", "meta[property='og:title']", "title"],
@@ -181,10 +184,21 @@
         ]
       },
       "snapshot": {
-        "singlefile_args": { "--blocked-URL-pattern": ["\\.js$"], "--remove-unused-styles": "false" },
-        "remove_elements": ["header", "[data-testid='sidebarColumn']", "footer", "aside", "div[aria-hidden='true']"]
+        // 放开 JS 后要等新前端水合完成，整页常态 20s+，默认 30s 余量太紧。
+        "timeout": 60,
+        // 新前端为纯客户端渲染，拦截 .js 只会留下加载骨架；必须放行脚本让页面完成水合。
+        "singlefile_args": { "--remove-unused-styles": "false" },
+        // 主帖 + 回复都在 main > section 内；侧边栏、登录面板、吸底引导都在它之外。
+        // body > svg 是图标 sprite，保留它避免 <use> 引用的交互图标变空白。
+        "keep_elements": ["main section", "body > svg"],
+        "remove_elements": ["div[aria-hidden='true']"]
       },
-      "reader": { "defuddle_args": { "contentSelector": ["[id^='urt:conversation']"], "removeContentPatterns": false, "removeLowScoring": false } }
+      "reader": { "defuddle_args": { "contentSelector": ["main section"], "removeContentPatterns": false, "removeLowScoring": false } },
+      "health": {
+        // 健康检查也走爬虫 UA：浏览器 UA 下已删除的推文同样返回 200 JS 壳页（误判 ok），
+        // 爬虫 UA 才会返回真实的 404 / Post Not Found。
+        "http": { "User-Agent": "Twitterbot/1.0" }
+      }
     },
     "www.reddit.com": {
       "metadata": {
